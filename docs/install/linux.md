@@ -87,14 +87,23 @@ sudo ufw allow 47984:48010/tcp && sudo ufw allow 47998:48010/udp && sudo ufw all
 sudo firewall-cmd --permanent --add-port={47984-48010/tcp,47998-48010/udp,5353/udp} && sudo firewall-cmd --reload   # Fedora
 ```
 
-## Updating
+## Updating and rolling back
+
+In the active `compose.yaml` from the Linux template, replace `:latest` on the `image:`
+line with a dated tag from [GitHub Releases](https://github.com/dlommm/steamos-headless/releases).
+Keep the existing bind mounts for `/home/deck`, `/var/cache/nvidia`, and any game libraries.
+Run these commands from the same Compose directory.
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose config --images
+docker compose pull steamos
+docker compose up -d --no-build steamos
 ```
 
-To stay on one version, replace `:latest` with a release tag, e.g. `:2026.09.28.3`, or
-`:steamos-3.8` for the newest build of a SteamOS series.
+To roll back, put the known-good dated tag back on the `image:` line and rerun the commands.
+If you use the repository's `docker-compose.yml`, set `IMAGE_TAG` instead. See
+[Updating and rolling back](../usage.md#updating-and-rolling-back) for the backup, build,
+mount, and Steam and Moonlight checks.
 
 ## Next steps
 

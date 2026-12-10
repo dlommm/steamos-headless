@@ -1,89 +1,145 @@
-# Builds the single SteamOS image (AMD + NVIDIA) and pushes it to Docker Hub.
-#   main:           dendlomm/steamos-headless:latest
-#                   dendlomm/steamos-headless:<version>       e.g. 2026.09.28.3 (date.run)
-#                   dendlomm/steamos-headless:steamos-<x.y>   newest build for that SteamOS release
-#                   plus a GitHub Release <version> listing the SteamOS/Sunshine/Steam/
-#                   gamescope/Mesa versions inside the image
-#   other branches: dendlomm/steamos-headless:branch-<name> only, for testing
-#
-# Runs weekly to pick up new SteamOS and Sunshine releases, and from the
-# Actions tab (Run workflow). Builds never use the layer cache, so "latest"
-# is re-resolved every run.
-name: build
+name: Publish Image
 
 on:
   push:
     branches: ["**"]
-    paths: [Dockerfile, "rootfs/**", .github/workflows/build.yml]
+    paths:
+      - Dockerfile
+      - "rootfs/**"
+      - scripts/free-build-disk.sh
+      - scripts/smoke-image.sh
+      - ".github/workflows/build.yml"
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+permissions: {}
 
-permissions:
-  contents: write
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   IMAGE: docker.io/dendlomm/steamos-headless
-  STEAMOS_VERSION: latest
-  SUNSHINE_VERSION: latest
+  STEAMOS_VERSION: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (vars.STEAMOS_RELEASE_SERIES || '3.9') || 'latest' }}
 
 jobs:
-  build:
+  publish:
+    name: Build and Push Image
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.push.outputs.version }}
+      digest: ${{ steps.push.outputs.digest }}
+      release_data: ${{ steps.push.outputs.release_data }}
     steps:
-      # The image is several GB; the runner's toolchains aren't needed.
-      - name: Free disk space
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Free Disk Space
+        run: bash scripts/free-build-disk.sh
+
+      - name: Build Image
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          docker system prune -af >/dev/null
-          df -h /
+          set -euo pipefail
+          version="$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER"
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            version+=".$GITHUB_RUN_ATTEMPT"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          docker build --pull --no-cache \
+            --build-arg STEAMOS_VERSION="$STEAMOS_VERSION" \
+            --build-arg IMAGE_VERSION="$version" \
+            -t "$IMAGE:$version" .
 
-      - uses: actions/checkout@v4
+      - name: Smoke Test
+        run: bash scripts/smoke-image.sh "$IMAGE:$VERSION" "$STEAMOS_VERSION"
 
-      - uses: docker/login-action@v3
+      - name: Sign In to Docker Hub
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build
+      - name: Push Image
+        id: push
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          VERSION="$(date -u +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          docker build --pull --no-cache \
-            --build-arg STEAMOS_VERSION="$STEAMOS_VERSION" \
-            --build-arg SUNSHINE_VERSION="$SUNSHINE_VERSION" \
-            --build-arg IMAGE_VERSION="$VERSION" \
-            -t "$IMAGE:$VERSION" .
-          docker run --rm --entrypoint cat "$IMAGE:$VERSION" /etc/steamos-headless-release | tee release.txt
-          # Component versions -> REL_* for the tags and release notes.
-          sed -E 's/^([A-Z_]+)=/REL_\1=/' release.txt \
-            | grep -vE '^REL_(SUNSHINE_URL|IMAGE_VERSION)=' >> "$GITHUB_ENV"
-
-      - name: Push
-        run: |
-          if [[ "$GITHUB_REF_NAME" == "${{ github.event.repository.default_branch }}" ]]; then
-            tags=("$VERSION" latest "steamos-$REL_STEAMOS_VERSION")
-          else
-            # Test builds: only a branch-<name> tag, never latest or a release.
-            tags=("branch-$(echo "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._\n-' '-')")
-          fi
-          for tag in "${tags[@]}"; do
+          set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+            branch_name=$(printf '%s' "$GITHUB_REF_NAME" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+            tag="branch-${branch_name:0:121}"
             docker tag "$IMAGE:$VERSION" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
+            exit 0
+          fi
+
+          release_data=$(docker run --rm --network none --entrypoint cat "$IMAGE:$VERSION" /etc/steamos-headless-release)
+          # Require key-value lines before passing this data between jobs.
+          if [[ -z "$release_data" ]] || grep -qvE '^[A-Z_]+=[^[:cntrl:]]+$' <<< "$release_data"; then
+            echo "Invalid image release metadata" >&2
+            exit 1
+          fi
+          series=$(sed -n 's/^STEAMOS_VERSION=//p' <<< "$release_data")
+          docker push "$IMAGE:$VERSION"
+          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+          [[ "$digest" =~ ^sha256:[[:xdigit:]]{64}$ ]]
+
+          for tag in "steamos-$series" latest; do
+            docker tag "$IMAGE:$VERSION" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+            [[ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$tag")" == "$digest" ]]
           done
 
-      - name: Release
-        if: github.ref_name == github.event.repository.default_branch
+          {
+            printf 'version=%s\ndigest=%s\n' "$VERSION" "$digest"
+            printf 'release_data<<RELEASE_DATA\n%s\nRELEASE_DATA\n' "$release_data"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Update Docker Hub Description
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: dendlomm/steamos-headless
+          short-description: A full SteamOS clone, headless, in Docker. Stream it with Moonlight. AMD and NVIDIA.
+          enable-url-completion: true
+
+  release:
+    name: Create GitHub Release
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Only this job creates the GitHub release and its tag.
+      contents: write
+    steps:
+      - name: Publish Release Notes
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE_DATA: ${{ needs.publish.outputs.release_data }}
         run: |
-          cat > release-notes.md <<EOF
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+(\.[0-9]+)?$ ]]
+          [[ "$DIGEST" =~ ^sha256:[[:xdigit:]]{64}$ ]]
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" >/dev/null
+          printf '%s\n' "$RELEASE_DATA" > release.txt
+          package_version() {
+            sed -n "s/^$1=//p" release.txt
+          }
+          series=$(package_version STEAMOS_VERSION)
+          sunshine=$(package_version SUNSHINE_VERSION)
+          cat > release-notes.md <<NOTES
           \`\`\`
           docker pull dendlomm/steamos-headless:$VERSION
           \`\`\`
@@ -92,28 +148,18 @@ jobs:
 
           | Component | Version |
           |---|---|
-          | SteamOS package repos | $REL_STEAMOS_VERSION |
-          | Steam client (steam-jupiter-stable) | $REL_STEAM_JUPITER_STABLE |
-          | gamescope | $REL_GAMESCOPE |
-          | Mesa (Valve build) | $REL_MESA |
-          | RADV (vulkan-radeon) | $REL_VULKAN_RADEON |
-          | Sunshine | $REL_SUNSHINE_VERSION |
+          | SteamOS package repos | $series |
+          | Steam client (steam-jupiter-stable) | $(package_version STEAM_JUPITER_STABLE) |
+          | gamescope | $(package_version GAMESCOPE) |
+          | Mesa (Valve build) | $(package_version MESA) |
+          | RADV (vulkan-radeon) | $(package_version VULKAN_RADEON) |
+          | Sunshine | $sunshine |
 
-          Also tagged \`latest\` and \`steamos-$REL_STEAMOS_VERSION\`. Built from ${GITHUB_SHA::8} by
+          Image digest: \`$DIGEST\`
+
+          Also tagged \`latest\` and \`steamos-$series\`. Built from ${GITHUB_SHA::8} by
           [run $GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
-          EOF
-          gh release create "$VERSION" --target "$GITHUB_SHA" \
-            --title "$VERSION: SteamOS $REL_STEAMOS_VERSION, Sunshine $REL_SUNSHINE_VERSION" \
+          NOTES
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$VERSION: SteamOS $series, Sunshine $sunshine" \
             --notes-file release-notes.md release.txt
-
-      # Docker Hub's overview page shows the README.
-      - name: Docker Hub description
-        if: github.ref_name == github.event.repository.default_branch
-        continue-on-error: true
-        uses: peter-evans/dockerhub-description@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: dendlomm/steamos-headless
-          short-description: A full SteamOS clone, headless, in Docker. Stream it with Moonlight. AMD and NVIDIA.
-          enable-url-completion: true

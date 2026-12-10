@@ -56,10 +56,19 @@ your pool name. Save.
 
 Open `https://<truenas-ip>:47990`, create the Sunshine login, then pair Moonlight.
 
-## Updating
+## Updating and rolling back
 
-Apps → steamos → **Update** when TrueNAS shows one, or Apps → steamos → ⋮ → **Pull image**
-and restart.
+In **Apps**, select **steamos**, open **Edit**, and change the tag on the `image:` line in
+the custom app YAML to a dated tag from
+[GitHub Releases](https://github.com/dlommm/steamos-headless/releases). Keep the existing
+dataset paths for `/home/deck`, `/var/cache/nvidia`, and any game libraries. Save the
+configuration to redeploy the app.
+
+To roll back, edit the YAML again and save it with your known-good dated tag. Run the
+[verification commands](../usage.md#updating-and-rolling-back) in the TrueNAS shell to
+confirm the build and mounts, then check Steam and Moonlight.
+See [TrueNAS app management](https://apps.truenas.com/managing-apps/managing-installed-apps/)
+for the app editor.
 
 ## Notes
 

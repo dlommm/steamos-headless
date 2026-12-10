@@ -49,24 +49,37 @@ RUN set -eux; \
     rm -rf /rootfs/var/cache/pacman/pkg/*
 
 # ---------------------------------------------------------------------------
-# 1b. gamescope with an upstream fix SteamOS's package doesn't have yet.
+# 1b. Keep packaged gamescope when it has the upstream stream-resume fix.
 #     Nested in sway, gamescope hides its window when nothing has focus (e.g.
 #     while Steam restarts) and could then wait forever for a configure that
 #     never comes: Steam keeps running but the stream is black. Fixed upstream
-#     by 6867f50 ("only await a configure after a real unmap"). This builds the
-#     exact upstream tag of the packaged version plus that fix. If the package
-#     already has it, or anything here fails, /out stays empty and the image
-#     keeps the packaged binary.
+#     by 6867f50 ("only await a configure after a real unmap"). For packages
+#     outside the verified releases, try applying the fix to the upstream tag.
+#     The image keeps the packaged binary when no patched binary was built.
 # ---------------------------------------------------------------------------
 FROM scratch AS gamescope-build
 COPY --from=bootstrap /rootfs/ /
 ARG GAMESCOPE_FIX=6867f50
 RUN set -eux; \
-    n=0; until pacman -Syu --noconfirm --needed gamescope base-devel git meson ninja cmake \
+    mkdir -p /out; \
+    # ValveSoftware/gamescope compare/6867f50...<tag>: 3.16.31 is identical
+    # and 3.17.0 and 3.17.1 are descendants. 3.16.30.2 carries the same
+    # buffer guard via c850f922, verified with compare/c850f922...3.16.30.2.
+    if [ "$GAMESCOPE_FIX" = 6867f50 ] && \
+        package_version=$(pacman -Spdd --print-format '%v' gamescope); then \
+        for fixed in 3.16.30.2 3.16.31 3.17.0 3.17.1; do \
+            if [ "$(vercmp "${package_version#*:}" "$fixed")" -eq 0 ]; then \
+                echo "packaged gamescope $package_version already has $GAMESCOPE_FIX; skipping the build"; \
+                touch /out/release; \
+                exit 0; \
+            fi; \
+        done; \
+    fi; \
+    # Resolve the same package version against the bootstrap databases.
+    n=0; until pacman -Su --noconfirm --needed gamescope base-devel git meson ninja cmake \
         glslang vulkan-headers wayland-protocols libinput libxkbcommon seatd \
         xcb-util-wm xcb-util-errors xcb-util-renderutil hwdata; do \
         n=$((n+1)); [ "$n" -lt 4 ] || exit 1; echo "pacman failed, retry $n/3"; sleep 15; done; \
-    mkdir -p /out; \
     ver=$(pacman -Q gamescope | awk '{print $2}' | sed 's/-[0-9]*$//'); \
     build() { \
         git clone -q --depth 1 --recurse-submodules --shallow-submodules --branch "$ver" \
@@ -81,7 +94,7 @@ RUN set -eux; \
             -Dpipewire=enabled -Denable_openvr_support=false -Denable_tests=false \
             -Denable_gamescope_wsi_layer=false -Dbenchmark=disabled || return 1; \
         ninja -C build src/gamescope || return 1; \
-        install -m755 build/src/gamescope /out/gamescope; \
+        install -m755 build/src/gamescope /out/gamescope || return 1; \
         echo "GAMESCOPE_PATCHED=${ver}+${GAMESCOPE_FIX}" > /out/release; \
     }; \
     build || { echo "WARNING: patched gamescope build failed; using the packaged binary"; rm -rf /out/*; }; \
@@ -98,7 +111,13 @@ ARG IMAGE_VERSION=dev
 COPY --from=bootstrap /rootfs/ /
 
 RUN set -eux; \
-    n=0; until pacman -Syu --noconfirm --needed \
+    # The bootstrap stage already synced the selected SteamOS repositories.
+    # Valve renamed this package to holo-networking-tools in SteamOS 3.10.
+    networking_tools=steamos-networking-tools; \
+    if pacman -Si holo-networking-tools >/dev/null 2>&1; then \
+        networking_tools=holo-networking-tools; \
+    fi; \
+    n=0; until pacman -Su --noconfirm --needed \
         steam-jupiter-stable gamescope \
         mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon \
         vulkan-icd-loader lib32-vulkan-icd-loader \
@@ -114,7 +133,7 @@ RUN set -eux; \
         xdg-utils lib32-libxkbcommon python-dbus python-gobject libva-nvidia-driver \
         lsb-release fuse2 zenity \
         jupiter-hw-support jupiter-legacy-support jupiter-dock-updater-bin steamos-customizations-jupiter \
-        holo-session-selection steamos-alias holo-glibc-locales steamos-networking-tools \
+        holo-session-selection steamos-alias holo-glibc-locales "$networking_tools" \
         steam-im-modules ibus steam_notif_daemon xdg-desktop-portal-holo xdg-desktop-portal-gamescope; do \
         n=$((n+1)); [ "$n" -lt 4 ] || exit 1; echo "pacman failed, retry $n/3"; sleep 15; done; \
     pacman -Q steam-jupiter-stable gamescope mesa vulkan-radeon plasma-workspace \

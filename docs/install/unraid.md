@@ -59,6 +59,9 @@ Apps → install **Docker Compose Manager** → Docker → Add New Stack → pas
 [`deploy/unraid/compose.yaml`](../../deploy/unraid/compose.yaml) (already set up with Unraid
 paths).
 
+Open Sunshine at `https://<unraid-ip>:47990` with host networking, or use the container's
+LAN IP with a custom network. Create the Sunshine login, then pair Moonlight.
+
 ## Network type
 
 Either works:
@@ -81,12 +84,21 @@ warns if the container is on it.
   primary storage: Array). It's added to Steam automatically. In Steam → Settings → Storage,
   make it the default. See [storage](../storage.md).
 
-## Updating
+## Updating and rolling back
 
-Docker tab → **Check for Updates** → apply, or enable auto-update with the CA Auto Update
-plugin.
+Pick a dated tag from [GitHub Releases](https://github.com/dlommm/steamos-headless/releases).
 
-Open `https://<unraid-ip>:47990`, create the Sunshine login, then pair Moonlight.
+- **Docker template:** In the Docker tab, select the container and choose **Edit**. In
+  **Repository**, replace the tag after `dendlomm/steamos-headless:` and select **Apply**.
+- **Compose Manager:** Edit the tag on the `image:` line in the active stack, then save and
+  redeploy the stack.
+
+Keep the existing Steam home, NVIDIA cache, and any game library mappings. To roll back,
+repeat the steps with the known-good dated tag. Run the
+[verification commands](../usage.md#updating-and-rolling-back) in the Unraid terminal. The
+XML template defaults to `steamos-headless` and the Compose stack defaults to `steamos`.
+See [Unraid container management](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/managing-and-customizing-containers/)
+for the container editor.
 
 ## Next steps
 
