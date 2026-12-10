@@ -98,15 +98,58 @@ Steam installs games in `/home/deck` unless you mount a games drive at `/games`,
 added to Steam automatically. See [storage](storage.md) for putting games on an HDD, several
 drives and reusing a library you already have.
 
-## Updates
+## Updating and rolling back
 
 - **Steam client** updates happen inside SteamOS, as on a Deck.
-- **SteamOS, drivers and Sunshine** come with the image. Pull a new image to update; nothing
-  in `/home/deck` or `/games` is touched:
+- **SteamOS, drivers and Sunshine** come with the image. Change the image tag to update or
+  roll back, and reuse the existing Steam home and game library mounts.
+
+Before updating, record your known-good release and mounts using the commands below. Pick a
+newer dated tag from [GitHub Releases](https://github.com/dlommm/steamos-headless/releases)
+and [back up your data](storage.md#backup-and-recovery). Dated tags have the form
+`YYYY.MM.DD.RUN`. The `latest` and `steamos-<x.y>` tags move as builds are published.
+
+For the repository's `docker-compose.yml`, run these commands in the same Compose project
+directory you normally use. Replace `YYYY.MM.DD.RUN` with the selected dated tag. Set
+`IMAGE_TAG` in the project's `.env` too so later Compose commands use the selected tag.
 
 ```bash
-docker compose pull && docker compose up -d
+export IMAGE_TAG=YYYY.MM.DD.RUN
+docker compose config --images
+docker compose pull steamos
+docker compose up -d --no-build steamos
 ```
+
+For a deployment template with a literal `image:` entry, change the tag in the active
+configuration. See [Linux](install/linux.md#updating-and-rolling-back),
+[TrueNAS](install/truenas.md#updating-and-rolling-back), or
+[Unraid](install/unraid.md#updating-and-rolling-back) for the platform steps.
+
+Run these checks before the update and after each image change. Set `container` to the
+actual container name. The Unraid XML template defaults to `steamos-headless`.
+
+```bash
+container=steamos
+docker exec "$container" cat /etc/steamos-headless-release
+docker image inspect "$(docker inspect --format '{{.Image}}' "$container")" --format '{{json .RepoDigests}}'
+docker inspect "$container" --format '{{range .Mounts}}{{println .Source .Destination}}{{end}}'
+```
+
+Before changing tags, record the registry digests of both dated releases. Compare each
+running image's repository digest with the one you recorded for that tag. Use the repository
+shown by `docker compose config --images` or by your NAS configuration.
+
+```bash
+docker buildx imagetools inspect dendlomm/steamos-headless:YYYY.MM.DD.RUN
+```
+
+Check the build ID and mount mappings, confirm Steam is still signed in, launch an installed
+game from the existing library, and reconnect from an already paired Moonlight client. The
+client should reconnect without a new PIN.
+
+To roll back, repeat the same image selection and deployment steps with the known-good dated
+tag and repeat the checks. If the older image cannot use the current Steam or Sunshine state,
+follow [backup recovery](storage.md#backup-and-recovery).
 
 Steam's **Settings → System → Check for updates** always says SteamOS is up to date, because
 the OS is the image. The OS version and build shown there are the image's.

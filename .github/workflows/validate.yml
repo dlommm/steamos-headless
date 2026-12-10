@@ -1,0 +1,41 @@
+name: Validate Image
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: Use the newest SteamOS mirror series
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Build and Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      STEAMOS_VERSION: ${{ (github.event_name == 'schedule' || inputs.preview) && 'latest' || vars.STEAMOS_RELEASE_SERIES || '3.9' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba825825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free Disk Space
+        run: bash scripts/free-build-disk.sh
+
+      - name: Build Image
+        run: docker build --pull --no-cache --build-arg STEAMOS_VERSION="$STEAMOS_VERSION" -t steamos-headless:validate .
+
+      - name: Smoke Test
+        run: bash scripts/smoke-image.sh steamos-headless:validate "$STEAMOS_VERSION"

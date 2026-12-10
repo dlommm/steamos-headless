@@ -1,9 +1,9 @@
 # Storage: updates, NVMe + HDD, extra drives
 
-## Updates never wipe your data
+## Persistent data during updates
 
 The image only contains the OS (SteamOS, Sunshine, drivers). Everything that belongs to you
-lives in folders mounted from the host:
+lives in Docker volumes or bind mounts:
 
 | Container path | Holds | Suggested disk |
 |---|---|---|
@@ -11,24 +11,37 @@ lives in folders mounted from the host:
 | `/games` (optional) | Game library | HDD (or any big disk) |
 | `/var/cache/nvidia` | Cached NVIDIA driver installer | anywhere |
 
-Updating replaces only the image and reattaches the same folders:
+[Updating or rolling back](usage.md#updating-and-rolling-back) recreates the container with
+the selected image and reattaches the same mounts. The repository's `docker-compose.yml` uses
+the `steamos-home` and `nvidia-cache` named volumes. Keep the same Compose project name and
+volume definitions so Compose picks up those volumes again. The platform templates in
+`deploy/` use bind mounts. Keep the existing host paths and container destinations.
+
+Check the mounts before and after the change. For an Unraid XML install, use
+`steamos-headless` or the name you assigned to the container.
 
 ```bash
-docker compose pull && docker compose up -d
+docker inspect steamos --format '{{range .Mounts}}{{println .Type .Source .Destination}}{{end}}'
 ```
 
-Steam, your login, installed games and Moonlight pairings are all still there afterwards. The
-same is true on TrueNAS (Update / Pull image), Unraid (Apply update), and Portainer (Re-pull
-and redeploy).
+## Backup and recovery
 
-Data is only lost if you delete it yourself:
+Stop the container with `docker compose stop steamos` or the NAS UI before taking a
+pre-upgrade snapshot or copy. Back up `/home/deck` and any external game library the update
+or rehearsal could modify. Preserve file ownership and permissions. For a named volume,
+back up the Docker volume listed for that mount. For a bind mount, back up the host directory
+or snapshot its dataset. Start the container again when the backup is complete.
 
-- `docker compose down -v` (the `-v` deletes **named volumes**; plain `down` is safe), or
-- deleting the host folders or datasets.
+Changing the image tag leaves Steam and Sunshine files at their current versions. An older
+image may be unable to use state written after the update. If that happens, stop the container,
+take a copy of the current data, then restore the pre-upgrade backup to separate volumes or
+directories. Use those copies in a test deployment with the known-good tag and the same
+container mount destinations. Check Steam sign-in, game launch, and Moonlight pairing before
+switching the installation to the restored mounts. Recovering from an older backup also
+restores game saves and settings to that point in time.
 
-Using host folders (bind mounts, like the `deploy/` templates) instead of named volumes means
-the data is visible on the host and easy to back up. `docker volume prune` can't remove it
-either.
+`docker compose down -v` deletes the project's named volumes. Deleting a bind-mounted host
+directory or dataset removes the data stored there.
 
 ## Games on an HDD, OS on NVMe
 
